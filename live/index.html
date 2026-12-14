@@ -167,9 +167,9 @@ h2 { font-size: 15px; margin: 16px 0 6px; }
   const tierPill = (ev) => { const t = tier(ev); return TIER_LABEL[t] ? `<span class="evb ${t}">${TIER_LABEL[t]}</span>` : ''; };
   // 買い基準（今のオッズ）が今の1.5倍を超える時は、締切までにそこまで上がることはまず無いので数字を出さない
   // 推奨の条件（REC2）: 100倍以下・確定予想の期待値2.0以下・強い1番人気（1着45%以上）のレースは1番人気を含む組だけ
-  const REC_ODDS_MAX = 100, REC_EV_MAX = 2.0, FAV_MIN = 0.45;
+  const REC_ODDS_MAX = 100, REC_WIDE_MAX = 30, REC_EV_MAX = 2.0, FAV_MIN = 0.45;  // ワイドは30倍まで（30倍超は確率を高く見積もりすぎていた）
   const favOf = (win) => { const e = Object.entries(win || {}).sort((a, b) => b[1] - a[1])[0]; return e && e[1] >= FAV_MIN ? String(e[0]) : null; };
-  const recOk = (k, od, ev, fav) => od <= REC_ODDS_MAX && ev <= REC_EV_MAX && (!fav || String(k).split('-').includes(fav));
+  const recOk = (k, od, ev, fav, bt) => od <= (bt === 'ワイド' ? REC_WIDE_MAX : REC_ODDS_MAX) && ev <= REC_EV_MAX && (!fav || String(k).split('-').includes(fav));
   const reach = (line, od) => line != null && od > 0 && line <= od * 1.5;
   const evb = (ev) => { const t = tier(ev); return `<span class="evb ${t}">${TIER_LABEL[t] ? TIER_LABEL[t] + ' ' : ''}EV ${ev.toFixed(2)}</span>`; };
 
@@ -374,7 +374,7 @@ h2 { font-size: 15px; margin: 16px 0 6px; }
       if (!r.recs || m == null || m < 0 || !['C-5', 'C-2', 'LIVE'].includes(r.recs.snap)) return;
       const fav = r.fav && r.fav[1] >= FAV_MIN ? String(r.fav[0]) : null;
       r.recs.rows.forEach(([bt, k, p, od, of, ev, line, omax]) => {
-        if (ev >= evRec && recOk(k, od, ev, fav)) out.push({ race: id, venue: r.venue, rn: r.rn, deadline: r.deadline, start: r.start, m, bt, key: k, p, od, of, ev, line, omax, snap: r.recs.snap, at: r.recs.at });
+        if (ev >= evRec && recOk(k, od, ev, fav, bt)) out.push({ race: id, venue: r.venue, rn: r.rn, deadline: r.deadline, start: r.start, m, bt, key: k, p, od, of, ev, line, omax, snap: r.recs.snap, at: r.recs.at });
       });
     });
     return out.sort((a, b) => a.m - b.m || b.ev - a.ev);
@@ -737,7 +737,7 @@ h2 { font-size: 15px; margin: 16px 0 6px; }
       ${win}${riderMemo(s)}${luckMemo(d)}
       <div class="seg" id="view"><button data-v="single" class="${view === 'single' ? 'on' : ''}">1点ごと</button>
       <button data-v="group" class="${view === 'group' ? 'on' : ''}">買い目群（合成オッズ）</button></div>${evControl()}</div>${strat}${tables}
-      <p class="note">期待値＝当たる確率×オッズ。「今のオッズ」の期待値は参考、<b>判定は「確定予想」（締切後の下落を過去の記録から見込んだ倍率）の期待値</b>。ワイドは最低倍率。「買い基準」＝<b>今のオッズ</b>がこの倍率以上なら、確定予想（締切後の下落を見込んだ倍率）での期待値が1.00以上。表示は「表示する期待値」以上・確率0.5%以上・300倍以下（「全○組を表示」で全部）。</p></main>`;
+      <p class="note">期待値＝当たる確率×オッズ。「今のオッズ」の期待値は参考、<b>判定は「確定予想」（締切後の下落を過去の記録から見込んだ倍率）の期待値</b>。確率は過去の実績で補正済み（ワイドの人気薄・推奨の候補は高く出やすいため）。ワイドは最低倍率。「買い基準」＝<b>今のオッズ</b>がこの倍率以上なら、確定予想（締切後の下落を見込んだ倍率）での期待値が1.00以上。表示は「表示する期待値」以上・確率0.5%以上・300倍以下（「全○組を表示」で全部）。</p></main>`;
     bindBack();
     app.querySelectorAll('.seg button[data-s]').forEach((b) => b.onclick = () => { st.snap = b.dataset.s; st.snapPicked = b.dataset.s !== 'LIVE'; render(); });
     bindAddBet();
@@ -757,12 +757,12 @@ h2 { font-size: 15px; margin: 16px 0 6px; }
       // おすすめに出すのは、確定予想（締切後の下落を見込む）でも期待値1.10以上のものだけ
       const r = rowOf(bt, k);
       if (!r || r.ev < REC_MIN()) return;
-      if (!recOk(k, r.od, r.ev, fav)) { dropped++; return; }
+      if (!recOk(k, r.od, r.ev, fav, bt)) { dropped++; return; }
       seen.add(bt + k);
       recs.push({ kind: '★ 事前登録', bt, keys: [k], od, of: r.of, ev: r.ev, line: r.line, P: r.p, lab, omax: r.omax, ofmax: r.ofmax, evmax: r.evmax });
     });
     for (const bt of VALIDATED) {
-      (s.types[bt] || []).map(R).filter(({ k, p, od, ev }) => ev >= REC_MIN() && p >= 0.005 && od <= 300 && !seen.has(bt + k) && (recOk(k, od, ev, fav) || (dropped++, false))).slice(0, 3)
+      (s.types[bt] || []).map(R).filter(({ k, p, od, ev }) => ev >= REC_MIN() && p >= 0.005 && od <= 300 && !seen.has(bt + k) && (recOk(k, od, ev, fav, bt) || (dropped++, false))).slice(0, 3)
         .forEach(({ k, p, od, ev, line, of, omax, ofmax, evmax }) => recs.push({ kind: '1点', bt, keys: [k], od, of, ev, line, P: p, omax, ofmax, evmax }));
       const g = (s.groups || {})[bt];
       if (g) {
@@ -814,7 +814,7 @@ h2 { font-size: 15px; margin: 16px 0 6px; }
         <div class="line2">${r.group ? `${r.keys.length}点・的中 ${pct(r.P)}・${esc(r.lab)}` : `当たる確率 ${r.P != null ? pct(r.P) : '-'}・今のオッズが<b>${x1(r.line)}倍以上なら買い</b>${r.lab ? '・' + esc(r.lab) : ''}`}</div>
         ${whyHtml(s, r)}
       </div>`; }).join('')}
-      ${dropped ? `<div class="note">⚠ ほかに ${dropped}件（100倍超・期待値2.0超・強い1番人気に逆らう組）は、過去の検証で勝てていないため除外しました。</div>` : ''}
+      ${dropped ? `<div class="note">⚠ ほかに ${dropped}件（100倍超・ワイド30倍超・期待値2.0超・強い1番人気に逆らう組）は、過去の検証で勝てていないため除外しました。</div>` : ''}
       <div class="muted">1点100円など少額・一定額で。締切直前にもう一度倍率を確認し、基準を下回ったら見送り。</div></div>`;
   }
   // 「なぜこの買い目か」: 買い目の説明と、関わる選手のメモ

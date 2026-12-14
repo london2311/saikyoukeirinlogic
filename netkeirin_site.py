@@ -36,6 +36,7 @@ def drift_snap_for(deadline, now):
     m = (deadline - now).total_seconds() / 60
     return 'C-2' if m < 3.5 else 'C-5' if m < 7.5 else 'C-10' if m < 12.5 else 'C-15'
 TYPES = ['2車複', 'ワイド', '3連複', '2車単', '3連単']
+WIDE_ODDS_MAX = 30.0  # ワイドの推奨は30倍まで（30倍超は確率を高く見積もりすぎ: 25日で予想63回・実際39回）
 VALIDATED = {'2車複', 'ワイド'}  # 過去の検証で EV 買いがプラスだった券種（他は参考）
 
 
@@ -66,7 +67,8 @@ def buy_line(p, ev_min=1.10, drift=None, bt='', snap=''):
         return math.ceil(ev_min / p * 10 - 1e-9) / 10
 
     def ev_d(o):
-        return p * round(o * drift_ratio(drift, bt, snap, o, p * o), 1)
+        e = p * round(o * drift_ratio(drift, bt, snap, o, p * o), 1)
+        return e * prob_cal(drift, bt, o, e)
     lo, hi = 1.0, 10000.0
     if ev_d(hi) < ev_min:
         return None
@@ -152,14 +154,14 @@ class SiteBuilder:
         self.dirty = False
         self.set_report(report)
 
-    def rec_picks(self, wt, ev_min=REC_EV_MIN, odds_max=100.0, ev_max=2.0, fav_min=0.45):
-        """そのレースの今の推奨（REC3 と同じ条件）: [(券種, 組, 確率, 今のオッズ, 確定予想オッズ, 確定予想の期待値)]"""
+    def rec_picks(self, wt, ev_min=REC_EV_MIN, odds_max=100.0, ev_max=2.0, fav_min=0.45, wide_max=WIDE_ODDS_MAX):
+        """そのレースの今の推奨（REC4 と同じ条件）: [(券種, 組, 確率, 今のオッズ, 確定予想オッズ, 確定予想の期待値)]"""
         ent = self.index['races'].get(wt) or {}
         fav = str(ent['fav'][0]) if ent.get('fav') and ent['fav'][1] >= fav_min else None
         out = []
         for row in (ent.get('recs') or {}).get('rows', []):
             bt, k, p, od, of, ev = row[:6]
-            if ev >= ev_min and od <= odds_max and ev <= ev_max and (not fav or fav in k.split('-')):
+            if ev >= ev_min and od <= (wide_max if bt == 'ワイド' else odds_max) and ev <= ev_max and (not fav or fav in k.split('-')):
                 out.append((bt, k, p, od, of, ev))
         return out
 
@@ -268,11 +270,13 @@ class SiteBuilder:
         for t in res.get('tickets', []):
             # 締切後の下落を見込んだ「確定時の予想オッズ」と、それで計算した期待値（下落の学習データが無ければ今のオッズと同じ）
             of = round(t['odds'] * drift_ratio(self.drift, t['type'], dsnap, t['odds'], t['ev']), 1)
-            row = [t['key'], round(t['prob'], 5), t['odds'], round(t['ev'], 3), buy_line(t['prob'], REC_EV_MIN, self.drift, t['type'], dsnap), of, round(t['prob'] * of, 3)]
+            # 確率の補正（過去の実績で、ワイドの人気薄・推奨の候補は確率を高く見積もりがち）。表示も判定も補正後の確率で
+            pc = t['prob'] * prob_cal(self.drift, t['type'], t['odds'], t['prob'] * of)
+            row = [t['key'], round(pc, 5), t['odds'], round(pc * t['odds'], 3), buy_line(t['prob'], REC_EV_MIN, self.drift, t['type'], dsnap), of, round(pc * of, 3)]
             if t['type'] == 'ワイド' and wmax.get(t['key'], 0) > t['odds']:
                 hi = wmax[t['key']]
                 hf = round(hi * drift_ratio(self.drift, t['type'], dsnap, hi, t['prob'] * hi), 1)
-                row += [hi, hf, round(t['prob'] * hf, 3)]  # 最高倍率・その確定予想・その期待値（期待値は「最低〜最高」の幅）
+                row += [hi, hf, round(pc * hf, 3)]  # 最高倍率・その確定予想・その期待値（期待値は「最低〜最高」の幅）
             types.setdefault(t['type'], []).append(row)
         for bt in types:
             types[bt].sort(key=lambda x: -x[6])
@@ -430,6 +434,17 @@ class SiteBuilder:
     def summary(self):
         s = self.stats
         return f'期待値ボード: 更新 {s["updates"]}件 / 公開 {s["pushes"]}回（失敗 {s["push_failed"]}）'
+
+
+def prob_cal(table, bt, odds, ev_d):
+    """確率に掛ける補正（analysis/odds_drift.py の _pcal）。学習が無ければ 1.0"""
+    if not table or '_pcal' not in table:
+        return 1.0
+    import os
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'analysis'))
+    import odds_drift as D
+    return D.pcal(table, bt, odds, ev_d)
 
 
 def drift_ratio(table, bt, snap, odds, ev=None):

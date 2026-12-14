@@ -205,6 +205,83 @@ def fit_selection(cands_path, table, days=SEL_DAYS):
     return out
 
 
+# 確率の補正（_pcal）: 予想の確率は全体ではよく当たっているが（25日・6.4万組で予想 6,857回／実際 6,880回）、
+#   * ワイドの30〜100倍（人気薄の2人がそろって3着以内）は高く見積もりすぎ（予想 63回／実際 39回）
+#   * 推奨の候補（確定予想の期待値 0.9 以上）は、選ぶこと自体で確率の高すぎる組が混ざる（勝者の呪い。予想の約0.8倍）
+# そこで毎晩、直近 PCAL_DAYS 日の候補（cands.csv・締切2分前）から
+#   券種 × オッズ帯ごとの「実際 ÷ 予想」（全部の組）と、券種ごとの候補だけの「実際 ÷ 予想」を測り、確率に掛ける。
+#   的中は少ないので、点数に応じて 1.0 に寄せる（全部: 予想30回分、候補: 予想20回分の重み）。0.3〜1.2 に収める
+PCAL_DAYS = 28
+PCAL_BANDS = [(1, 5), (5, 10), (10, 20), (20, 30), (30, 50), (50, 100), (100, 1e9)]
+PCAL_M_ALL, PCAL_M_PICK = 30.0, 20.0
+PCAL_CLIP = (0.3, 1.2)
+
+
+def _pband(o):
+    for lo, hi in PCAL_BANDS:
+        if lo <= o < hi:
+            return f'{lo}-{int(hi) if hi < 1e8 else ""}'
+    return None
+
+
+def fit_pcal(cands_path, table, days=PCAL_DAYS):
+    """{'band': {券種: {帯: {c, h, e}}}, 'pick': {券種: {c, h, e}}}。table は _sel まで入ったもの（_pcal なし）"""
+    try:
+        rows = read(cands_path)
+    except OSError:
+        return {}
+    dates = sorted({r['date'] for r in rows})[-days:]
+    allv = defaultdict(lambda: [0.0, 0.0])
+    data = []
+    for r in rows:
+        if r['date'] not in dates or r.get('snap') != 'C-2':
+            continue
+        try:
+            p, o, ev = float(r['prob']), float(r['odds']), float(r['ev_now'])
+        except (TypeError, ValueError, KeyError):
+            continue
+        if p <= 0 or o <= 1:
+            continue
+        hit = 1.0 if float(r.get('payoff') or 0) > 0 else 0.0
+        b = _pband(o)
+        evd = p * round(o * ratio(table, r['bet_type'], 'C-2', o, ev), 1)
+        a = allv[(r['bet_type'], b)]
+        a[0] += hit
+        a[1] += p
+        data.append((r['bet_type'], b, p, evd, hit))
+    band = {}
+    for (bt, b), (h, e) in allv.items():
+        c = min(max((h + PCAL_M_ALL) / (e + PCAL_M_ALL), PCAL_CLIP[0]), PCAL_CLIP[1])
+        band.setdefault(bt, {})[b] = dict(c=round(c, 4), h=int(h), e=round(e, 1))
+    pk = defaultdict(lambda: [0.0, 0.0])
+    for bt, b, p, evd, hit in data:
+        c = band[bt][b]['c']
+        if evd * c >= PICK_FROM:
+            pk[bt][0] += hit
+            pk[bt][1] += p * c
+    pick = {bt: dict(c=round(min(max((h + PCAL_M_PICK) / (e + PCAL_M_PICK), PCAL_CLIP[0]), PCAL_CLIP[1]), 4), h=int(h), e=round(e, 1))
+            for bt, (h, e) in pk.items()}
+    return dict(band=band, pick=pick)
+
+
+PICK_FROM = 0.9
+PICK_RAMP = (0.85, 0.95)
+
+
+def pcal(table, bt, odds, ev_d):
+    """確率に掛ける補正。ev_d は補正前の確定予想の期待値（確率 × 確定予想オッズ）"""
+    pc = (table or {}).get('_pcal') or {}
+    if not pc:
+        return 1.0
+    c = ((pc.get('band') or {}).get(bt) or {}).get(_pband(odds) or '', {}).get('c', 1.0)
+    k = ((pc.get('pick') or {}).get(bt) or {}).get('c')
+    if k:
+        lo, hi = PICK_RAMP
+        w = min(max((ev_d * c - lo) / (hi - lo), 0.0), 1.0)
+        c *= k ** w
+    return c
+
+
 def ratio(table, bt, snap, odds, ev=None):
     """確定 ÷ 締切前 の予想比（回帰 → 割安に見えた組の補正）"""
     rb = _base_ratio(table, bt, snap, odds, ev)
@@ -283,11 +360,17 @@ def main():
     sel = fit_selection(data / 'ledger' / 'cands.csv', table)
     if sel:
         table['_sel'] = sel
+    pc = fit_pcal(data / 'ledger' / 'cands.csv', table)
+    if pc:
+        table['_pcal'] = pc
     n = sum(len(v) for v in logs.values())
     json.dump(dict(note='締切前オッズ → 確定オッズの比。_model = 時点ごとの回帰（券種の定数・log EV・log オッズ）、_sel = 割安に見えた組の補正（直近の実績）、'
                         'それ以外 = 券種 → 時点 → "オッズ帯|割安さ帯" の中央値（回帰が無い時点用）。集計値のみ',
                    pairs=n, table=table), open(a.out, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     print(f'突き合わせた組 {n} / 区分 {sum(len(s) for t in table.values() for s in t.values())}')
+    for bt, v in sorted((pc.get('pick') or {}).items()):
+        bands = '・'.join(f'{b}倍×{x["c"]:.2f}' for b, x in (pc.get('band') or {}).get(bt, {}).items())
+        print(f'  確率の補正 {bt}: 候補 ×{v["c"]:.3f}（的中 {v["h"]} / 予想 {v["e"]}）・オッズ帯 {bands}')
     for snap, d in sorted(sel.items()):
         print(f'  割安に見えた組の補正 {snap}: ' + '・'.join(f'{bt} ×{v["k"]:.3f}（{v["n"]}組）' for bt, v in sorted(d.items())))
     for snap, m in sorted(model.items()):

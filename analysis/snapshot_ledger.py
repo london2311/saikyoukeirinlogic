@@ -108,13 +108,16 @@ def select(strategy, tickets, res=None):
         if t['type'] not in types:
             continue
         if sig == 'EV_d':  # 期待値ボードと同じ: 締切後の下落を見込んだ確定予想オッズ（0.1倍単位）× 確率
-            of = round(t['odds'] * DR.ratio(res.get('_drift') or {}, t['type'], res.get('_snap', 'C-2'), t['odds'], t['ev']), 1)
+            dt = res.get('_drift') or {}
+            of = round(t['odds'] * DR.ratio(dt, t['type'], res.get('_snap', 'C-2'), t['odds'], t['ev']), 1)
             val = t['prob'] * of
+            if s.get('pcal'):  # 確率の補正（odds_drift の _pcal）も掛ける
+                val *= DR.pcal(dt, t['type'], t['odds'], val)
         else:
             val = t['ev'] if sig == 'EV_f' else ((t['prob_market'] or 0) * t['odds'])
         if val < s.get('min', 1.10) or t['prob'] < s.get('p_min', 0.0):
             continue
-        if not (s.get('odds_min', 1.0) <= t['odds'] < s.get('odds_max', 1e9)):
+        if not (s.get('odds_min', 1.0) <= t['odds'] < (s.get('odds_max_by') or {}).get(t['type'], s.get('odds_max', 1e9))):
             continue
         if val > s.get('max_val', 1e9):  # 期待値が極端に高い組は、売れていない組のゆがみの可能性が高い
             continue
