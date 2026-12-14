@@ -108,6 +108,25 @@ def main():
     check(D.ratio(tb, 'ワイド', 'C-2', 10.0, 1.2) == 1.0 and D.ratio(tb, '2車複', 'C-5', 10.0, 1.2) == 1.0, '測っていない券種・時点は補正しない')
     few = D.fit_selection(cp, tb, days=1)
     check(few['C-2']['2車複']['k'] > k, f'点数が少ない時は 1.0 に寄せる（×{few["C-2"]["2車複"]["k"]}）')
+
+    # 確率の補正（_pcal）: ワイドの人気薄を高く見積もっている → その帯だけ下げる。推奨の候補はさらに下げる
+    cand2 = []
+    for i in range(1200):
+        lo = i % 2 == 0  # 半分は 40倍のワイド（予想 10% だが実際は 1/60）、半分は 3倍のワイド（予想どおり 30%）
+        o, pr = (40.0, 0.1) if lo else (3.0, 0.3)
+        hit = (i % 120 == 0) if lo else (i % 20 in (1, 3, 5))
+        cand2.append(dict(date='20991201', race_id=f'r{i}', snap='C-2', bet_type='ワイド', key='1-2', prob=pr, odds=o, ev_now=round(pr * o, 4),
+                          ev_d=round(pr * o, 4), odds_final=o, has_fav=0, fav_win=0, payoff=o * 100 if hit else 0))
+    cp2 = data / 'ledger' / 'cands2.csv'
+    write(cp2, cand2)
+    pc = D.fit_pcal(cp2, {})
+    b = pc['band']['ワイド']
+    check(b['30-50']['c'] < 0.6 and abs(b['1-5']['c'] - 1.0) < 0.1, f'人気薄のワイドだけ確率を下げる（30〜50倍 ×{b["30-50"]["c"]}・1〜5倍 ×{b["1-5"]["c"]}）')
+    tp = {'_pcal': pc}
+    check(D.pcal(tp, 'ワイド', 40.0, 2.0) < b['30-50']['c'] + 1e-9 and D.pcal(tp, '2車複', 40.0, 2.0) == 1.0 and D.pcal({}, 'ワイド', 40.0, 2.0) == 1.0,
+          '補正は学習した券種だけ・学習が無ければ 1.0')
+    import netkeirin_site as S2
+    check(S2.prob_cal(tp, 'ワイド', 40.0, 2.0) == D.pcal(tp, 'ワイド', 40.0, 2.0) and S2.prob_cal({}, 'ワイド', 40.0, 2.0) == 1.0, '期待値ボードも同じ補正')
     print('\n全テスト成功')
 
 

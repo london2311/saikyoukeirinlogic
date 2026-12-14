@@ -90,6 +90,8 @@ VARIANTS = [
     ('REC', '推奨（確定予想EV1.10以上・300倍以下）', dict(ev_d=1.1, omax=300)),
     ('REC2', '推奨v2（＋100倍以下・EV2.0以下・強い1番人気は軸）', dict(ev_d=1.1, omax=100, ev_d_max=2.0, fav=True)),
     ('REC3', '推奨v3（確定予想EV1.00以上・100倍以下・EV2.0以下・強い1番人気は軸）', dict(ev_d=1.0, omax=100, ev_d_max=2.0, fav=True)),
+    ('REC4', '推奨v4（確率も補正・2車複100倍/ワイド30倍以下・EV2.0以下・強い1番人気は軸）', dict(ev_d=1.0, omax=100, wmax=30, ev_d_max=2.0, fav=True, cal=True)),
+    ('C105', '確率も補正した確定予想EV1.05以上・2車複だけ', dict(ev_d=1.05, omax=100, bt='2車複', cal=True)),
     ('D100', '確定予想EV1.0以上・100倍以下', dict(ev_d=1.0, omax=100)),
     ('D105', '確定予想EV1.05以上・100倍以下', dict(ev_d=1.05, omax=100)),
     ('D120', '確定予想EV1.2以上・100倍以下', dict(ev_d=1.2, omax=100)),
@@ -114,9 +116,18 @@ def variants(data: Path, dates, snap='C-2'):
             r[k] = float(r[k] or 0)
         r['odds_final'] = float(r['odds_final']) if r['odds_final'] not in ('', None) else None
         r['has_fav'] = r['has_fav'] in ('1', 1, True)
+    import odds_drift as DR
+    table = (load_json(data / 'ledger' / 'drift.json', {}) or {}).get('table') or {}
+    raw = rows
+    cal = []
+    for r in rows:  # 確率の補正（_pcal）を掛けた版（補正の学習は毎晩。過去の日にも今の補正を当てる）
+        k = DR.pcal(table, r['bet_type'], r['odds'], r['ev_d'])
+        cal.append(dict(r, prob=r['prob'] * k, ev_d=r['ev_d'] * k, ev_now=r['ev_now'] * k))
     out = []
     for vid, label, c in VARIANTS:
-        sel = [r for r in rows if r['ev_d'] >= c.get('ev_d', -1) and r['ev_now'] >= c.get('ev_now', -1) and r['odds'] <= c.get('omax', 1e9)
+        rows = cal if c.get('cal') else raw
+        sel = [r for r in rows if r['ev_d'] >= c.get('ev_d', -1) and r['ev_now'] >= c.get('ev_now', -1)
+               and r['odds'] <= (c.get('wmax', c.get('omax', 1e9)) if r['bet_type'] == 'ワイド' else c.get('omax', 1e9))
                and r['ev_d'] <= c.get('ev_d_max', 1e9) and (not c.get('bt') or r['bet_type'] == c['bt'])
                and (not c.get('fav') or r['fav_win'] < 0.45 or r['has_fav'])]
         if c.get('top1'):
@@ -226,6 +237,10 @@ def build(data: Path, strategies, now=None):
     if sel:
         notes.append('確定予想の補正（直近7日の実績。割安に見えた組は回帰の予想より下がりやすい）: '
                      + '・'.join(f'{snap} {bt} ×{v["k"]:.2f}' for snap in ('C-5', 'C-2') for bt, v in sorted(sel.get(snap, {}).items())))
+        pc = (load_json(led / 'drift.json', {}).get('table') or {}).get('_pcal') or {}
+        if pc.get('pick'):
+            notes.append('確率の補正（直近28日の実績）: 推奨の候補 ' + '・'.join(f'{bt} ×{v["c"]:.2f}（的中{v["h"]}／予想{v["e"]:.0f}）' for bt, v in sorted(pc['pick'].items()))
+                         + '。ワイド30〜100倍 ×' + '/'.join(f'{(pc.get("band") or {}).get("ワイド", {}).get(b, {}).get("c", 1):.2f}' for b in ('30-50', '50-100')))
         if any(v['k'] <= 0.86 for d in sel.values() for v in d.values()):
             alerts.append('確定予想の補正が下限（×0.85）付近: 締切後の下落の仕方が変わった可能性。推奨の基準・下落の学習を見直す')
     var = dict(last=variants(data, [last]) if last else [], week=variants(data, recent), all=variants(data, dates))
